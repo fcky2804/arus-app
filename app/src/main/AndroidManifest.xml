@@ -10,9 +10,11 @@
     <application
         android:allowBackup="true"
         android:label="Arus"
+        android:icon="@drawable/ic_launcher"
+        android:roundIcon="@drawable/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:supportsRtl="true">
-
+        
         <activity
             android:name=".MainActivity"
             android:exported="true">
