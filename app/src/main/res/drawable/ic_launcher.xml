@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Latar belakang lingkaran hijau gelap -->
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#2E3828" />
+        </shape>
+    </item>
+    <!-- Ikon petir di tengah -->
+    <item
+        android:bottom="12dp"
+        android:left="12dp"
+        android:right="12dp"
+        android:top="12dp">
+        <vector
+            android:width="24dp"
+            android:height="24dp"
+            android:viewportWidth="24"
+            android:viewportHeight="24">
+            <path
+                android:fillColor="#D4E1C5"
+                android:pathData="M7,2v11h3v9l7,-12h-4l4,-8z" />
+        </vector>
+    </item>
+</layer-list>
