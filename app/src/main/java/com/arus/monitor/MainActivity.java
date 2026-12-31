@@ -1,15 +1,19 @@
 package com.arus.monitor;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -21,13 +25,25 @@ import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.util.Locale;
+
 public class MainActivity extends Activity {
     private SharedPreferences prefs;
+    private BatteryManager batteryManager;
+    private Handler handler;
+    private Runnable uiUpdateRunnable;
+
+    private TextView statusText;
+    private TextView currentValue;
+    private TextView wattValue;
+    private TextView voltValue;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("arus_prefs", MODE_PRIVATE);
+        batteryManager = (BatteryManager) getSystemService(Context.BATTERY_SERVICE);
+        handler = new Handler(Looper.getMainLooper());
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -45,8 +61,39 @@ public class MainActivity extends Activity {
         subtitle.setText("Pemantau arus & daya otomatis saat di-cas");
         subtitle.setTextColor(Color.parseColor("#9DA396"));
         subtitle.setTextSize(14);
-        subtitle.setPadding(0, 8, 0, 64);
+        subtitle.setPadding(0, 8, 0, 48);
         root.addView(subtitle);
+
+        // Panel Monitoring Real-time (Arus, Daya, Tegangan)
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(36, 40, 36, 40);
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(Color.parseColor("#1A1C19"));
+        cardBg.setCornerRadius(28f);
+        card.setBackground(cardBg);
+
+        statusText = new TextView(this);
+        statusText.setText("Memeriksa status...");
+        statusText.setTextColor(Color.parseColor("#9DA396"));
+        statusText.setTextSize(12);
+        statusText.setPadding(0, 0, 0, 28);
+        card.addView(statusText);
+
+        LinearLayout metricsRow = new LinearLayout(this);
+        metricsRow.setOrientation(LinearLayout.HORIZONTAL);
+        metricsRow.setWeightSum(3f);
+
+        currentValue = addMetricColumn(metricsRow, "ARUS", "mA");
+        wattValue = addMetricColumn(metricsRow, "DAYA", "W");
+        voltValue = addMetricColumn(metricsRow, "TEGANGAN", "V");
+
+        card.addView(metricsRow);
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cardParams.setMargins(0, 0, 0, 40);
+        card.setLayoutParams(cardParams);
+        root.addView(card);
 
         // Switch Utama
         Switch enableSwitch = new Switch(this);
@@ -54,7 +101,7 @@ public class MainActivity extends Activity {
         enableSwitch.setTextColor(Color.parseColor("#E6E8E2"));
         enableSwitch.setTextSize(16);
         enableSwitch.setChecked(prefs.getBoolean("enabled", true));
-        enableSwitch.setPadding(0, 32, 0, 32);
+        enableSwitch.setPadding(0, 16, 0, 24);
         enableSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             prefs.edit().putBoolean("enabled", isChecked).apply();
             if (!isChecked) {
@@ -70,7 +117,7 @@ public class MainActivity extends Activity {
         calLabel.setText("Kalibrasi Sensor Arus");
         calLabel.setTextColor(Color.parseColor("#9DA396"));
         calLabel.setTextSize(13);
-        calLabel.setPadding(0, 40, 0, 12);
+        calLabel.setPadding(0, 24, 0, 12);
         root.addView(calLabel);
 
         Spinner calSpinner = new Spinner(this);
@@ -87,6 +134,7 @@ public class MainActivity extends Activity {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 prefs.edit().putString("calibration", calValues[pos]).apply();
+                updateLiveMetrics();
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
@@ -97,7 +145,7 @@ public class MainActivity extends Activity {
         intLabel.setText("Interval Pembaruan");
         intLabel.setTextColor(Color.parseColor("#9DA396"));
         intLabel.setTextSize(13);
-        intLabel.setPadding(0, 48, 0, 12);
+        intLabel.setPadding(0, 40, 0, 12);
         root.addView(intLabel);
 
         Spinner intSpinner = new Spinner(this);
@@ -127,7 +175,7 @@ public class MainActivity extends Activity {
         batteryBtn.setTextColor(Color.parseColor("#D4E1C5"));
         LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        btnParams.setMargins(0, 64, 0, 0);
+        btnParams.setMargins(0, 56, 0, 0);
         batteryBtn.setLayoutParams(btnParams);
         batteryBtn.setOnClickListener(v -> {
             Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
@@ -141,14 +189,113 @@ public class MainActivity extends Activity {
         note.setTextColor(Color.parseColor("#6E7468"));
         note.setTextSize(12);
         note.setGravity(Gravity.CENTER);
-        note.setPadding(0, 64, 0, 0);
+        note.setPadding(0, 48, 0, 0);
         root.addView(note);
 
         setContentView(root);
 
+        uiUpdateRunnable = new Runnable() {
+            @Override
+            public void run() {
+                updateLiveMetrics();
+                int intervalSec = prefs.getInt("interval_sec", 2);
+                handler.postDelayed(this, intervalSec * 1000L);
+            }
+        };
+
         if (prefs.getBoolean("enabled", true) && isCharging()) {
             startArusService();
         }
+    }
+
+    private TextView addMetricColumn(LinearLayout parent, String labelText, String unitText) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        col.setLayoutParams(params);
+
+        TextView label = new TextView(this);
+        label.setText(labelText);
+        label.setTextColor(Color.parseColor("#8A9183"));
+        label.setTextSize(11);
+        label.setGravity(Gravity.CENTER);
+        col.addView(label);
+
+        TextView value = new TextView(this);
+        value.setText("-");
+        value.setTextColor(Color.parseColor("#E6E8E2"));
+        value.setTextSize(28);
+        value.setTypeface(null, Typeface.BOLD);
+        value.setGravity(Gravity.CENTER);
+        value.setPadding(0, 10, 0, 4);
+        col.addView(value);
+
+        TextView unit = new TextView(this);
+        unit.setText(unitText);
+        unit.setTextColor(Color.parseColor("#D4E1C5"));
+        unit.setTextSize(13);
+        unit.setGravity(Gravity.CENTER);
+        col.addView(unit);
+
+        parent.addView(col);
+        return value;
+    }
+
+    private void updateLiveMetrics() {
+        boolean charging = isCharging();
+        if (charging) {
+            statusText.setText("●  Sedang Mengisi Daya");
+            statusText.setTextColor(Color.parseColor("#A8D08D"));
+        } else {
+            statusText.setText("○  Tidak Mengisi Daya (Baterai Terpakai)");
+            statusText.setTextColor(Color.parseColor("#9DA396"));
+        }
+
+        int rawCurrent = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+        float mA = Math.abs(rawCurrent);
+
+        String calMode = prefs.getString("calibration", "auto");
+        switch (calMode) {
+            case "div1000":
+                mA = mA / 1000f;
+                break;
+            case "mul2":
+                mA = mA * 2f;
+                break;
+            case "raw":
+                break;
+            case "auto":
+            default:
+                if (mA > 15000f) {
+                    mA = mA / 1000f;
+                }
+                break;
+        }
+
+        IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+        Intent batteryStatus = registerReceiver(null, ifilter);
+        int voltageMv = batteryStatus != null ? batteryStatus.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 4000) : 4000;
+        float voltageV = voltageMv / 1000f;
+        float watt = (mA / 1000f) * voltageV;
+
+        currentValue.setText(String.format(Locale.US, "%.0f", mA));
+        wattValue.setText(String.format(Locale.US, "%.1f", watt));
+        voltValue.setText(String.format(Locale.US, "%.2f", voltageV));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        handler.removeCallbacks(uiUpdateRunnable);
+        handler.post(uiUpdateRunnable);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        handler.removeCallbacks(uiUpdateRunnable);
     }
 
     private boolean isCharging() {
