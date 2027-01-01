@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -40,8 +41,13 @@ public class MainActivity extends Activity {
     private TextView voltValue;
     private TextView debugInfoText;
 
-    // Kapasitas desain baterai dalam µAh (4300 mAh = 4300000 µAh)
-    private static final float DESIGN_CAPACITY_UAH = 4300000f;
+    // Kapasitas desain baterai dalam mAh (Realme 6 = 4300 mAh)
+    private static final float DESIGN_CAPACITY_MAH = 4300f;
+
+    // Variabel untuk estimasi desimal (Coulomb Counting)
+    private int lastSystemPercent = -1;
+    private float estimatedPercent = -1f;
+    private long lastTimestampMs = 0L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -113,7 +119,7 @@ public class MainActivity extends Activity {
 
         card.addView(metricsRow);
 
-        // Info Kapasitas mAh (Charge Counter)
+        // Info Kapasitas Estimasi
         debugInfoText = new TextView(this);
         debugInfoText.setText("");
         debugInfoText.setTextColor(Color.parseColor("#8A9183"));
@@ -286,25 +292,7 @@ public class MainActivity extends Activity {
             statusText.setTextColor(Color.parseColor("#9DA396"));
         }
 
-        IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-        Intent batteryStatus = registerReceiver(null, ifilter);
-
-        // Persen Baterai 2 Desimal via BATTERY_PROPERTY_CHARGE_COUNTER
-        long chargeCounter = batteryManager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
-        if (chargeCounter > 0) {
-            float pct = (chargeCounter * 100f) / DESIGN_CAPACITY_UAH;
-            if (pct > 100f) pct = 100f;
-            batteryPercentText.setText(String.format(Locale.US, "%.2f%%", pct));
-            debugInfoText.setText(String.format(Locale.US, "Muatan: %.1f / 4300 mAh", chargeCounter / 1000f));
-        } else {
-            int level = batteryStatus != null ? batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) : -1;
-            int scale = batteryStatus != null ? batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, 100) : 100;
-            float pct = (level >= 0 && scale > 0) ? (level * 100f) / scale : 0f;
-            batteryPercentText.setText(String.format(Locale.US, "%.0f%%", pct));
-            debugInfoText.setText("Sensor charge_counter tidak didukung kernel HP ini");
-        }
-
-        // Arus
+        // Hitung Arus dulu
         int rawCurrent = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
         float mA = Math.abs(rawCurrent);
 
@@ -326,6 +314,48 @@ public class MainActivity extends Activity {
                 break;
         }
 
+        // Ambil Persen Sistem Bulat
+        IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+        Intent batteryStatus = registerReceiver(null, ifilter);
+        int level = batteryStatus != null ? batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) : -1;
+        int scale = batteryStatus != null ? batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, 100) : 100;
+        int systemPercent = (level >= 0 && scale > 0) ? Math.round((level * 100f) / scale) : 0;
+
+        // Estimasi Desimal (Coulomb Counting)
+        long nowMs = SystemClock.elapsedRealtime();
+        if (lastSystemPercent == -1 || systemPercent != lastSystemPercent) {
+            // Sinkronisasi ulang setiap kali angka bulat sistem berubah
+            lastSystemPercent = systemPercent;
+            estimatedPercent = systemPercent;
+            lastTimestampMs = nowMs;
+        } else if (lastTimestampMs > 0L) {
+            float dtSeconds = (nowMs - lastTimestampMs) / 1000f;
+            lastTimestampMs = nowMs;
+
+            float deltaMah = (mA * dtSeconds) / 3600f;
+            float deltaPct = (deltaMah / DESIGN_CAPACITY_MAH) * 100f;
+
+            if (charging) {
+                estimatedPercent += deltaPct;
+                // Batasi agar tidak melompati angka bulat berikutnya sebelum sistem mengonfirmasi
+                if (estimatedPercent > systemPercent + 0.99f) {
+                    estimatedPercent = systemPercent + 0.99f;
+                }
+            } else {
+                estimatedPercent -= deltaPct;
+                if (estimatedPercent < systemPercent - 0.99f) {
+                    estimatedPercent = systemPercent - 0.99f;
+                }
+            }
+
+            if (estimatedPercent > 100f) estimatedPercent = 100f;
+            if (estimatedPercent < 0f) estimatedPercent = 0f;
+        }
+
+        float estMah = (estimatedPercent / 100f) * DESIGN_CAPACITY_MAH;
+        batteryPercentText.setText(String.format(Locale.US, "%.2f%%", estimatedPercent));
+        debugInfoText.setText(String.format(Locale.US, "Estimasi: %.1f / 4300 mAh", estMah));
+
         // Tegangan Baterai & Daya
         int voltageMv = batteryStatus != null ? batteryStatus.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 4000) : 4000;
         float voltageV = voltageMv / 1000f;
@@ -339,6 +369,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        lastTimestampMs = SystemClock.elapsedRealtime();
         handler.removeCallbacks(uiUpdateRunnable);
         handler.post(uiUpdateRunnable);
     }
