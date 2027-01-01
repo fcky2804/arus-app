@@ -25,9 +25,6 @@ import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileReader;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
@@ -41,7 +38,10 @@ public class MainActivity extends Activity {
     private TextView currentValue;
     private TextView wattValue;
     private TextView voltValue;
-    private TextView chargerVoltText;
+    private TextView debugInfoText;
+
+    // Kapasitas desain baterai dalam µAh (4300 mAh = 4300000 µAh)
+    private static final float DESIGN_CAPACITY_UAH = 4300000f;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
         batteryPercentText = new TextView(this);
         batteryPercentText.setText("--.--%");
         batteryPercentText.setTextColor(Color.parseColor("#D4E1C5"));
-        batteryPercentText.setTextSize(14);
+        batteryPercentText.setTextSize(15);
         batteryPercentText.setTypeface(null, Typeface.BOLD);
         topRow.addView(batteryPercentText);
 
@@ -113,15 +113,14 @@ public class MainActivity extends Activity {
 
         card.addView(metricsRow);
 
-        // Baris Tambahan: Charger Voltage (jika didukung kernel)
-        chargerVoltText = new TextView(this);
-        chargerVoltText.setText("");
-        chargerVoltText.setTextColor(Color.parseColor("#8A9183"));
-        chargerVoltText.setTextSize(11);
-        chargerVoltText.setGravity(Gravity.CENTER);
-        chargerVoltText.setPadding(0, 24, 0, 0);
-        chargerVoltText.setVisibility(View.GONE);
-        card.addView(chargerVoltText);
+        // Info Kapasitas mAh (Charge Counter)
+        debugInfoText = new TextView(this);
+        debugInfoText.setText("");
+        debugInfoText.setTextColor(Color.parseColor("#8A9183"));
+        debugInfoText.setTextSize(11);
+        debugInfoText.setGravity(Gravity.CENTER);
+        debugInfoText.setPadding(0, 24, 0, 0);
+        card.addView(debugInfoText);
 
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -290,9 +289,20 @@ public class MainActivity extends Activity {
         IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
         Intent batteryStatus = registerReceiver(null, ifilter);
 
-        // Persen Baterai 2 Desimal
-        float percent = getDecimalBatteryPercent(batteryStatus);
-        batteryPercentText.setText(String.format(Locale.US, "%.2f%%", percent));
+        // Persen Baterai 2 Desimal via BATTERY_PROPERTY_CHARGE_COUNTER
+        long chargeCounter = batteryManager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+        if (chargeCounter > 0) {
+            float pct = (chargeCounter * 100f) / DESIGN_CAPACITY_UAH;
+            if (pct > 100f) pct = 100f;
+            batteryPercentText.setText(String.format(Locale.US, "%.2f%%", pct));
+            debugInfoText.setText(String.format(Locale.US, "Muatan: %.1f / 4300 mAh", chargeCounter / 1000f));
+        } else {
+            int level = batteryStatus != null ? batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) : -1;
+            int scale = batteryStatus != null ? batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, 100) : 100;
+            float pct = (level >= 0 && scale > 0) ? (level * 100f) / scale : 0f;
+            batteryPercentText.setText(String.format(Locale.US, "%.0f%%", pct));
+            debugInfoText.setText("Sensor charge_counter tidak didukung kernel HP ini");
+        }
 
         // Arus
         int rawCurrent = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
@@ -324,66 +334,6 @@ public class MainActivity extends Activity {
         currentValue.setText(String.format(Locale.US, "%.0f", mA));
         wattValue.setText(String.format(Locale.US, "%.1f", watt));
         voltValue.setText(String.format(Locale.US, "%.2f", voltageV));
-
-        // Coba baca Charger Voltage dari kernel (jika diizinkan non-root)
-        Float chgVolt = readChargerVoltage();
-        if (chgVolt != null && charging) {
-            chargerVoltText.setText(String.format(Locale.US, "Tegangan Charger USB: %.3f V", chgVolt));
-            chargerVoltText.setVisibility(View.VISIBLE);
-        } else {
-            chargerVoltText.setVisibility(View.GONE);
-        }
-    }
-
-    private float getDecimalBatteryPercent(Intent batteryStatus) {
-        long chargeCounter = batteryManager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
-        long chargeFull = readSysLong("/sys/class/power_supply/battery/charge_full");
-        if (chargeFull <= 0) {
-            chargeFull = readSysLong("/sys/class/power_supply/battery/charge_full_design");
-        }
-        if (chargeCounter > 0 && chargeFull > 0) {
-            float pct = (chargeCounter * 100f) / chargeFull;
-            if (pct >= 0f && pct <= 100f) {
-                return pct;
-            }
-        }
-        if (batteryStatus != null) {
-            int level = batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-            int scale = batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-            if (level >= 0 && scale > 0) {
-                return (level * 100f) / scale;
-            }
-        }
-        return 0f;
-    }
-
-    private Float readChargerVoltage() {
-        String[] paths = {
-            "/sys/class/power_supply/usb/voltage_now",
-            "/sys/class/power_supply/charger/voltage_now",
-            "/sys/class/power_supply/battery/charger_voltage"
-        };
-        for (String path : paths) {
-            long val = readSysLong(path);
-            if (val > 0) {
-                if (val > 100000) return val / 1000000f; // µV → V
-                if (val > 100) return val / 1000f;       // mV → V
-                return (float) val;
-            }
-        }
-        return null;
-    }
-
-    private long readSysLong(String path) {
-        File file = new File(path);
-        if (!file.exists() || !file.canRead()) return -1;
-        try (BufferedReader br = new BufferedReader(new FileReader(file))) {
-            String line = br.readLine();
-            if (line != null) {
-                return Long.parseLong(line.trim());
-            }
-        } catch (Exception ignored) {}
-        return -1;
     }
 
     @Override
